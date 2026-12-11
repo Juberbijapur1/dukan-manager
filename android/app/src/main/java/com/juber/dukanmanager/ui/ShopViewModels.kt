@@ -12,11 +12,16 @@ import com.juber.dukanmanager.data.DiscountType
 import com.juber.dukanmanager.data.DukanDatabase
 import com.juber.dukanmanager.data.GstSummary
 import com.juber.dukanmanager.data.LedgerEntryEntity
+import com.juber.dukanmanager.data.InventorySummary
+import com.juber.dukanmanager.data.InventoryTools
 import com.juber.dukanmanager.data.PartEntity
 import com.juber.dukanmanager.data.PurchaseEntity
 import com.juber.dukanmanager.data.SaleType
 import com.juber.dukanmanager.data.ShopProfileEntity
 import com.juber.dukanmanager.data.ShopRepository
+import com.juber.dukanmanager.data.StockMovementEntity
+import com.juber.dukanmanager.data.AiAuditLogEntity
+import com.juber.dukanmanager.data.newRemoteId
 import com.juber.dukanmanager.data.VehicleEntity
 import com.juber.dukanmanager.pdf.BillPdfGenerator
 import kotlinx.coroutines.flow.first
@@ -66,6 +71,11 @@ class DashboardViewModel(app: Application) : AndroidViewModel(app) {
     val partCount: StateFlow<Int> = db.partDao().all()
         .map { it.size }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    /** Inventory 2.0 dashboard summary — value/health ek hi hisaab se. */
+    val inventorySummary: StateFlow<InventorySummary> = db.partDao().all()
+        .map { InventoryTools.summarize(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InventorySummary())
 
     /** Home par dikhane ke liye aakhiri 5 bill. */
     val recentBills: StateFlow<List<BillEntity>> = db.billDao().all()
@@ -125,18 +135,95 @@ class PartsViewModel(app: Application) : AndroidViewModel(app) {
     val purchases: StateFlow<List<PurchaseEntity>> = db.purchaseDao().all()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** Inventory 2.0: append-only stock history (dashboard/detail/AI audit ke liye). */
+    val movements: StateFlow<List<StockMovementEntity>> = db.stockMovementDao().all()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val aiAuditLogs: StateFlow<List<AiAuditLogEntity>> = db.aiAuditLogDao().recent(100)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val bills: StateFlow<List<BillEntity>> = db.billDao().all()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     fun partById(id: Long): Flow<PartEntity?> = db.partDao().byId(id)
+
+    fun movementsFor(partRemoteId: String): Flow<List<StockMovementEntity>> =
+        db.stockMovementDao().forPart(partRemoteId)
 
     fun save(part: PartEntity) {
         viewModelScope.launch { repo.savePart(part) }
+    }
+
+    /** Form ke liye: validation/duplicate error UI ko wapas, form saaf nahi hota. */
+    fun save(part: PartEntity, onResult: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                repo.savePart(part)
+                onResult(true, null)
+            } catch (e: Exception) {
+                onResult(false, e.message ?: "Part save nahi hua")
+            }
+        }
+    }
+
+    fun duplicate(part: PartEntity, onResult: (Boolean, String?) -> Unit) {
+        val now = System.currentTimeMillis()
+        val copy = part.copy(
+            id = 0,
+            remoteId = newRemoteId(),
+            name = part.name + " (Copy)",
+            partNumber = "",
+            barcode = "",
+            quantity = 0,
+            createdAt = now,
+            updatedAt = now,
+            deleted = false,
+            synced = false,
+        )
+        save(copy, onResult)
     }
 
     fun delete(part: PartEntity) {
         viewModelScope.launch { repo.deletePart(part) }
     }
 
+    fun delete(part: PartEntity, onResult: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                repo.deletePart(part)
+                onResult(true, null)
+            } catch (e: Exception) {
+                onResult(false, e.message ?: "Part delete nahi hua")
+            }
+        }
+    }
+
     fun adjustStock(part: PartEntity, delta: Int) {
         viewModelScope.launch { repo.adjustStock(part, delta) }
+    }
+
+    /** Reason/type ke saath adjustment — movement history lazmi banti hai. */
+    fun adjustStock(
+        part: PartEntity,
+        delta: Int,
+        movementType: String,
+        reason: String,
+        onResult: (Boolean, String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                repo.adjustStock(
+                    part = part,
+                    delta = delta,
+                    type = movementType,
+                    reason = reason,
+                    actor = "owner",
+                )
+                onResult(true, null)
+            } catch (e: Exception) {
+                onResult(false, e.message ?: "Stock adjust nahi hua")
+            }
+        }
     }
 
     /** Supplier se stock-in — purchase entry + stock badhega. GST input credit ke liye. */
@@ -152,8 +239,37 @@ class PartsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun recordPurchase(
+        supplierName: String,
+        part: PartEntity,
+        quantity: Int,
+        purchasePrice: Double,
+        gstRate: Double = part.gstRate,
+        onResult: (Boolean, String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                repo.recordPurchase(supplierName, part, quantity, purchasePrice, gstRate)
+                onResult(true, null)
+            } catch (e: Exception) {
+                onResult(false, e.message ?: "Stock-in save nahi hua")
+            }
+        }
+    }
+
     fun deletePurchase(purchase: PurchaseEntity) {
         viewModelScope.launch { repo.deletePurchase(purchase) }
+    }
+
+    fun deletePurchase(purchase: PurchaseEntity, onResult: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                repo.deletePurchase(purchase)
+                onResult(true, null)
+            } catch (e: Exception) {
+                onResult(false, e.message ?: "Kharid delete nahi hui")
+            }
+        }
     }
 }
 

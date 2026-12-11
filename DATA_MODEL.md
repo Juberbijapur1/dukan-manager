@@ -31,9 +31,14 @@ phir dono codebases me.
 4. **Pull:** Pichli pull ke baad badle hue documents (`updatedAt > lastPullAt`) local me apply hote hain —
    local wala purana ho to overwrite, local naya ho to rehne do (aur agle push me cloud update hoga).
    (Desktop v1 me pull poori collection padhta hai; niyam wahi last-write-wins hai.)
-5. Stock quantity bhi last-write-wins se sync hoti hai. Do devices ek saath offline bill banayein
-   to quantity me halka antar aa sakta hai — v1 ke liye ye swikaar hai; bill/purchase records hamesha
-   alag-alag remoteId se surakshit rehte hain, hisaab unhi se banta hai.
+5. **Inventory 2.0:** `parts.quantity` materialized snapshot hai aur last-write-wins se sync
+   hoti hai, lekin har quantity badlav `stockMovements` me append-only movement ke roop me
+   bhi likha jata hai (unique `remoteId`). Movement pull par quantity par delta **dobara
+   nahi lagta** — movement sirf record hota hai (idempotent), isliye re-pull/duplicate se
+   stock do baar nahi badalta. Do devices ek saath offline badlav karein to quantity ek
+   snapshot ki jeetegi, par dono movement histories surakshit rahengi aur chain ka tod
+   audit me dikhega; desktop `reconcile_inventory()` drift report karta hai aur sirf
+   determinable unbroken-chain case me repair karta hai.
 
 ## Firestore structure
 
@@ -48,7 +53,15 @@ shops/{uid}/billItems/{remoteId}
 shops/{uid}/customers/{remoteId}
 shops/{uid}/vehicles/{remoteId}
 shops/{uid}/ledger/{remoteId}
+shops/{uid}/stockMovements/{remoteId}   (Inventory 2.0, append-only)
+shops/{uid}/aiAuditLogs/{remoteId}      (Inventory 2.0, append-only)
 ```
+
+Firestore rules repo root ki `firestore.rules` me hain — real Firebase project me
+deploy karna zaroori hai (Console → Firestore → Rules, ya Firebase CLI). Rules sirf
+authenticated UID ko usi ke `shops/{uid}/**` tak seemit rakhte hain, collection
+allowlist + basic field validation lagate hain, aur hard delete band rakhte hain
+(app ke delete soft-delete hain).
 
 Firestore document ke fields bilkul neeche wale table jaise hain (`synced` field document me nahi jata).
 
@@ -90,6 +103,16 @@ Default (pehli baar): shopName = **"Apni Dukaan"** (placeholder — Settings me 
 | costPrice | number | Aakhiri kharid keemat (₹ per piece) — purchase aane par update hoti hai |
 | quantity | number (int) | Stock me kitne bache |
 | lowStockAt | number (int) | Is quantity par ya neeche ho to low-stock warning (default 2) |
+| category | string | Category (jaise "Brakes", "Filters") — Inventory 2.0 |
+| barcode | string | Barcode (stored/searchable; camera scan abhi nahi) |
+| unit | string | Gin-ti ki ikai ("piece"/"set"/"pair"/"litre"), default "piece" |
+| supplier | string | Aakhiri/usual supplier (stock-in par update hota hai) |
+| description | string | Vivaran |
+| notes | string | Notes |
+| desiredStockLevel | number (int) | Reorder target level; 0 = set nahi |
+| createdAt | number (millis) | Part kab bana (purane records me migration updatedAt se bharta hai) |
+| vehicleVariant | string | Gaadi ka variant (jaise "LX", "ZX Diesel") |
+| vehicleYearRange | string | Kis saal ke model ke liye (jaise "2018-2022") |
 | updatedAt | number (millis) | Last change |
 | deleted | bool | Soft delete |
 
@@ -286,7 +309,49 @@ Har bill **do roop** me rehta hai:
 PDF sirf ek copy hai — **sach hamesha database record hai**; PDF kabhi bhi record se
 dobara ban sakta hai.
 
-## AI assistant ka data (sync nahi hota)
+## 8. stockMovements — stock audit ledger (Inventory 2.0)
+
+Har quantity badlav ek movement hai, usi transaction me jisme quantity badli:
+opening balance, purchase, sale, bill edit/delete reversal, purchase delete
+reversal, customer/supplier return, damaged, manual adjustment, correction.
+Movement kabhi edit nahi hota; sudhaar REVERSAL/CORRECTION entry se hota hai.
+
+| Field | Type | Matlab |
+|---|---|---|
+| remoteId | string (doc ID) | UUID — duplicate application ki rok |
+| partRemoteId | string | Kis part ka movement |
+| partName | string | Us samay ka part naam (Android bhejta hai; desktop local rakhta hai) |
+| type | string | OPENING / PURCHASE / SALE / CUSTOMER_RETURN / SUPPLIER_RETURN / DAMAGED / MANUAL_ADJUSTMENT / CORRECTION / REVERSAL |
+| delta | number (int) | Quantity badlav (+/-); newQuantity = previousQuantity + delta |
+| previousQuantity | number (int) | Badlav se pehle |
+| newQuantity | number (int) | Badlav ke baad (negative allowed — sale block nahi hoti) |
+| reason | string | Wajah |
+| timestamp | number (millis) | Movement kab hua |
+| actor | string | Kisne kiya ("owner", "ai", ...) |
+| deviceId | string | Kis device se (per-install UUID) |
+| referenceType | string | PART / PURCHASE / BILL / MANUAL |
+| referenceId | string \| null | Jude record ka remoteId |
+| reversalOfRemoteId | string \| null | REVERSAL ho to asal movement ka remoteId |
+| updatedAt / deleted | number / bool | Sync fields (soft-delete; history bani rehti hai) |
+
+## 9. aiAuditLogs — AI action audit (Inventory 2.0)
+
+Shop Sahayak seedha stock nahi badalta: action pehle PREPARED hota hai, malik ki
+pushti ke baad hi chalta hai. Har kadam yahan likha jata hai aur sync hota hai.
+Prepared action sirf usi device par confirm ho sakta hai jahan taiyaar hua tha.
+
+| Field | Type | Matlab |
+|---|---|---|
+| remoteId | string (doc ID) | UUID |
+| action | string | Tool naam (adjust_stock, create_part, ...) |
+| status | string | PREPARED / CONFIRMED / EXECUTED / REJECTED / FAILED / UNCONFIRMED / EXPIRED |
+| summary | string | Insaan ke padhne layak saar |
+| details | string | Parameters/result ka saar (koi secret nahi) |
+| partRemoteId | string \| null | Juda part |
+| actor / deviceId | string | Kisne / kis device se |
+| timestamp / updatedAt / deleted | number / number / bool | Sync fields |
+
+## AI assistant ka data (context sync nahi hota; audit sync hota hai)
 
 On-device AI (chhota GGUF model, app ke saath bundled) ko app apne data ka ek
 **compact summary (context)** banakar deta hai — model numbers khud nahi banata:

@@ -3,6 +3,7 @@
 google-services.json
 **/google-services.json
 desktop/firebase_config.json
+desktop/config_local.py
 
 # Android / Gradle
 .gradle/

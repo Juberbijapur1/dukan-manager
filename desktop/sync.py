@@ -10,11 +10,21 @@ SyncNotConfigured uthayega aur app Local mode me rahega.
 Note (v1 ki saadgi): desktop pull har sync me poori collection padhta hai
 (dukaan ke size par ye theek hai); Android filtered query (updatedAt > lastPull)
 istemal karta hai. Dono taraf last-write-wins ek hi hai.
+
+Inventory 2.0 reconciliation: parts.quantity is the materialized stock
+value and syncs last-write-wins with the part record. stockMovements and
+aiAuditLogs are append-only ledgers keyed by remoteId; pulling a movement
+never changes quantity (db.apply_remote only inserts/updates the ledger
+row), so re-pulls and duplicate movements cannot double-apply stock. If
+two devices edit the same part offline, LWW keeps one quantity while both
+movement histories survive; db.reconcile_inventory() reports that drift
+and only auto-repairs the determinable unbroken-chain case.
 """
 
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import db
@@ -37,8 +47,33 @@ COLLECTIONS = {
         ("rack_location", "rackLocation", "s"), ("hsn_code", "hsnCode", "s"),
         ("gst_rate", "gstRate", "f"), ("price", "price", "f"),
         ("cost_price", "costPrice", "f"), ("quantity", "quantity", "i"),
-        ("low_stock_at", "lowStockAt", "i"), ("updated_at", "updatedAt", "i"),
+        ("low_stock_at", "lowStockAt", "i"),
+        ("category", "category", "s"), ("barcode", "barcode", "s"),
+        ("unit", "unit", "s"), ("supplier", "supplier", "s"),
+        ("description", "description", "s"), ("notes", "notes", "s"),
+        ("desired_stock_level", "desiredStockLevel", "i"),
+        ("created_at", "createdAt", "i"),
+        ("vehicle_variant", "vehicleVariant", "s"),
+        ("vehicle_year_range", "vehicleYearRange", "s"),
+        ("updated_at", "updatedAt", "i"),
         ("deleted", "deleted", "b"),
+    ]),
+    # Append-only ledger. Canonical Firestore fields: partRemoteId, type,
+    # delta, previousQuantity, newQuantity, reason, timestamp, actor,
+    # deviceId, referenceType, referenceId, reversalOfRemoteId, updatedAt,
+    # deleted. (part_name/reversed_by_remote_id stay local-only.)
+    # Parts sync before movements so the local FK target exists on pull.
+    "stock_movements": ("stockMovements", [
+        ("part_remote_id", "partRemoteId", "s"),
+        ("movement_type", "type", "s"), ("quantity_delta", "delta", "i"),
+        ("previous_quantity", "previousQuantity", "i"),
+        ("new_quantity", "newQuantity", "i"), ("reason", "reason", "s"),
+        ("created_at", "timestamp", "i"), ("actor", "actor", "s"),
+        ("device_id", "deviceId", "s"),
+        ("reference_type", "referenceType", "s"),
+        ("reference_remote_id", "referenceId", "s"),
+        ("reverses_remote_id", "reversalOfRemoteId", "s"),
+        ("updated_at", "updatedAt", "i"), ("deleted", "deleted", "b"),
     ]),
     "purchases": ("purchases", [
         ("supplier_name", "supplierName", "s"), ("part_remote_id", "partRemoteId", "s"),
@@ -91,10 +126,22 @@ COLLECTIONS = {
         ("bill_remote_id", "billRemoteId", "s"), ("created_at", "createdAt", "i"),
         ("updated_at", "updatedAt", "i"), ("deleted", "deleted", "b"),
     ]),
+    # Append-only AI audit. Canonical Firestore fields: action, status,
+    # summary, details, partRemoteId, actor, deviceId, timestamp,
+    # updatedAt, deleted. Prepared-action expiry/execution columns stay
+    # local-only, so a prepared action can only be confirmed on the
+    # device that prepared it.
+    "ai_audit_logs": ("aiAuditLogs", [
+        ("action", "action", "s"), ("status", "status", "s"),
+        ("summary", "summary", "s"), ("details", "details", "s"),
+        ("part_remote_id", "partRemoteId", "s"), ("actor", "actor", "s"),
+        ("device_id", "deviceId", "s"), ("created_at", "timestamp", "i"),
+        ("updated_at", "updatedAt", "i"), ("deleted", "deleted", "b"),
+    ]),
 }
 
 NULLABLE = {"part_remote_id", "customer_remote_id", "product_remote_id", "bill_remote_id",
-            "vehicle_remote_id"}
+            "vehicle_remote_id", "reference_remote_id", "reverses_remote_id"}
 
 
 class SyncNotConfigured(Exception):
@@ -214,11 +261,12 @@ def _from_fs(fvalue):
 
 def _doc_url(uid, collection, remote_id=None):
     project = FIREBASE_WEB_CONFIG["projectId"]
+    q = lambda s: urllib.parse.quote(str(s), safe="")
     base = (
-        f"https://firestore.googleapis.com/v1/projects/{project}"
-        f"/databases/(default)/documents/shops/{uid}/{collection}"
+        f"https://firestore.googleapis.com/v1/projects/{q(project)}"
+        f"/databases/(default)/documents/shops/{q(uid)}/{q(collection)}"
     )
-    return f"{base}/{remote_id}" if remote_id else base
+    return f"{base}/{q(remote_id)}" if remote_id else base
 
 
 # ---------------- Push / Pull ----------------
@@ -294,3 +342,9 @@ def sync_all(conn):
     pulled = pull_all(conn, uid, token)
     db.set_meta(conn, "last_sync", str(db.now_ms()))
     return pushed, pulled
+
+
+def reconciliation_report(conn):
+    """Inventory drift/conflict report (see db.reconcile_inventory).
+    Report-only: sync itself never rewrites quantity from movements."""
+    return db.reconcile_inventory(conn, apply=False)

@@ -1,7 +1,11 @@
 """DukanManager Desktop — Firebase placeholder config.
 
-ASLI CONFIG YAHAN NAHI HAI. Sync chalane ke liye apne Firebase project ki
-**Web app** config yahan daalo (Firebase Console → Project settings → Your apps → Web).
+ASLI CONFIG YAHAN NAHI HAI — aur is tracked file me asli config mat daalo.
+Sync ke liye isi folder me `config_local.py` banao (gitignored hai) aur usme
+apne Firebase project ki **Web app** config rakho:
+    FIREBASE_WEB_CONFIG = {"apiKey": "...", "authDomain": "...",
+                           "projectId": "...", "appId": "..."}
+(Firebase Console → Project settings → Your apps → Web.)
 Pure steps repo root ki README.md ke "Firebase setup" hisse me hain.
 
 Jab tak neeche wali values placeholder hain, FIREBASE_CONFIGURED False rahega
@@ -15,9 +19,16 @@ FIREBASE_WEB_CONFIG = {
     "appId": "1:000000000000:web:0000000000000000000000",
 }
 
+try:
+    from config_local import FIREBASE_WEB_CONFIG as _LOCAL_CONFIG
+    if isinstance(_LOCAL_CONFIG, dict) and _LOCAL_CONFIG:
+        FIREBASE_WEB_CONFIG = _LOCAL_CONFIG
+except Exception:
+    pass
+
 FIREBASE_CONFIGURED = (
-    "REPLACE" not in FIREBASE_WEB_CONFIG["apiKey"]
-    and "REPLACE" not in FIREBASE_WEB_CONFIG["projectId"]
+    "REPLACE" not in str(FIREBASE_WEB_CONFIG.get("apiKey", "REPLACE"))
+    and "REPLACE" not in str(FIREBASE_WEB_CONFIG.get("projectId", "REPLACE"))
 )
 
 # Local SQLite file (isi folder me banti hai).

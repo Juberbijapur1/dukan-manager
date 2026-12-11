@@ -71,8 +71,23 @@ interface PartDao {
     @Query("SELECT * FROM parts WHERE deleted = 0 ORDER BY name ASC")
     fun all(): Flow<List<PartEntity>>
 
+    /** Ek-baari list (transaction/validation/AI tools ke liye). */
+    @Query("SELECT * FROM parts WHERE deleted = 0 ORDER BY name ASC")
+    suspend fun allOnce(): List<PartEntity>
+
     @Query("SELECT * FROM parts WHERE deleted = 0 AND quantity <= lowStockAt ORDER BY quantity ASC")
     fun lowStock(): Flow<List<PartEntity>>
+
+    @Query("SELECT * FROM parts WHERE deleted = 0 AND quantity <= 0 ORDER BY quantity ASC")
+    fun outOfStock(): Flow<List<PartEntity>>
+
+    /**
+     * Duplicate part-number jaanch ke ummeedvaar — partNumber bhara ho wahi.
+     * Asli milaan normalized (case/space/hyphen hata kar) Kotlin me hota hai
+     * (InventoryTools.normalizePartNumber), kyunki SQL me woh saaf nahi banta.
+     */
+    @Query("SELECT * FROM parts WHERE deleted = 0 AND partNumber != ''")
+    suspend fun withPartNumber(): List<PartEntity>
 
     @Query("SELECT * FROM parts WHERE id = :id")
     fun byId(id: Long): Flow<PartEntity?>
@@ -104,6 +119,10 @@ interface PurchaseDao {
     /** Monthly GST summary ke liye — ek range ki kharid (input GST ginne ko). */
     @Query("SELECT * FROM purchases WHERE deleted = 0 AND createdAt >= :fromMillis AND createdAt < :toMillis ORDER BY createdAt DESC")
     fun forRange(fromMillis: Long, toMillis: Long): Flow<List<PurchaseEntity>>
+
+    /** Ek part ki haal ki kharid (stock-in history). */
+    @Query("SELECT * FROM purchases WHERE deleted = 0 AND partRemoteId = :partRemoteId ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun forPart(partRemoteId: String, limit: Int = 20): List<PurchaseEntity>
 
     @Query("SELECT * FROM purchases WHERE remoteId = :remoteId")
     suspend fun byRemoteId(remoteId: String): PurchaseEntity?
@@ -193,6 +212,14 @@ interface BillItemDao {
     @Query("SELECT * FROM bill_items WHERE deleted = 0 AND billRemoteId = :billRemoteId ORDER BY id ASC")
     suspend fun forBillOnce(billRemoteId: String): List<BillItemEntity>
 
+    /** Ek part ki haal ki bikri lines (bill ki taarikh BillDao se milegi). */
+    @Query("SELECT * FROM bill_items WHERE deleted = 0 AND productRemoteId = :partRemoteId ORDER BY updatedAt DESC LIMIT :limit")
+    suspend fun forPart(partRemoteId: String, limit: Int = 20): List<BillItemEntity>
+
+    /** Saari zinda lines ek baar (fast/slow mover fallback ke liye). */
+    @Query("SELECT * FROM bill_items WHERE deleted = 0")
+    suspend fun allOnce(): List<BillItemEntity>
+
     @Query("SELECT * FROM bill_items WHERE remoteId = :remoteId")
     suspend fun byRemoteId(remoteId: String): BillItemEntity?
 
@@ -273,3 +300,89 @@ data class CustomerBalanceRow(
     val customerRemoteId: String,
     val balance: Double,
 )
+
+/**
+ * Stock movements — append-only audit. Insert hamesha IGNORE: ek hi remoteId
+ * do baar aaye (sync dobara pull / retry) to doosri baar chup-chaap chhod do,
+ * taaki quantity kabhi do baar na badle. Return -1 = pehle se tha.
+ */
+@Dao
+interface StockMovementDao {
+    @Query("SELECT * FROM stock_movements WHERE deleted = 0 ORDER BY timestamp DESC, id DESC")
+    fun all(): Flow<List<StockMovementEntity>>
+
+    @Query("SELECT * FROM stock_movements WHERE deleted = 0 ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    fun recent(limit: Int = 100): Flow<List<StockMovementEntity>>
+
+    /** Ek part ki poori history, nayi pehle. */
+    @Query(
+        "SELECT * FROM stock_movements WHERE deleted = 0 AND partRemoteId = :partRemoteId " +
+            "ORDER BY timestamp DESC, id DESC LIMIT :limit"
+    )
+    fun forPart(partRemoteId: String, limit: Int = 200): Flow<List<StockMovementEntity>>
+
+    @Query(
+        "SELECT * FROM stock_movements WHERE deleted = 0 AND partRemoteId = :partRemoteId " +
+            "ORDER BY timestamp DESC, id DESC LIMIT :limit"
+    )
+    suspend fun forPartOnce(partRemoteId: String, limit: Int = 200): List<StockMovementEntity>
+
+    /** Ek samay-range ke movements (fast/slow mover hisaab ke liye), purane pehle. */
+    @Query(
+        "SELECT * FROM stock_movements WHERE deleted = 0 AND timestamp >= :fromMillis " +
+            "ORDER BY timestamp ASC, id ASC"
+    )
+    suspend fun since(fromMillis: Long): List<StockMovementEntity>
+
+    /** Saare movements purane-pehle (sync reconciliation ke liye). */
+    @Query("SELECT * FROM stock_movements WHERE deleted = 0 ORDER BY timestamp ASC, id ASC")
+    suspend fun allOnce(): List<StockMovementEntity>
+
+    /** Ek bill/purchase se jude movements — reversal ko asal movement se jodne ke liye. */
+    @Query(
+        "SELECT * FROM stock_movements WHERE deleted = 0 AND referenceType = :referenceType " +
+            "AND referenceId = :referenceId ORDER BY timestamp ASC, id ASC"
+    )
+    suspend fun forReference(referenceType: String, referenceId: String): List<StockMovementEntity>
+
+    @Query("SELECT * FROM stock_movements WHERE remoteId = :remoteId")
+    suspend fun byRemoteId(remoteId: String): StockMovementEntity?
+
+    @Query("SELECT * FROM stock_movements WHERE synced = 0")
+    suspend fun unsynced(): List<StockMovementEntity>
+
+    /** Idempotent insert — duplicate remoteId par -1, koi exception nahi. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: StockMovementEntity): Long
+
+    @Update
+    suspend fun update(entity: StockMovementEntity)
+
+    @Query("UPDATE stock_movements SET synced = 1 WHERE remoteId = :remoteId")
+    suspend fun markSynced(remoteId: String)
+}
+
+/** AI audit logs — append-only; insert IGNORE taaki sync pull idempotent rahe. */
+@Dao
+interface AiAuditLogDao {
+    @Query("SELECT * FROM ai_audit_logs WHERE deleted = 0 ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    fun recent(limit: Int = 100): Flow<List<AiAuditLogEntity>>
+
+    @Query("SELECT * FROM ai_audit_logs WHERE deleted = 0 ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    suspend fun recentOnce(limit: Int = 100): List<AiAuditLogEntity>
+
+    @Query("SELECT * FROM ai_audit_logs WHERE remoteId = :remoteId")
+    suspend fun byRemoteId(remoteId: String): AiAuditLogEntity?
+
+    @Query("SELECT * FROM ai_audit_logs WHERE synced = 0")
+    suspend fun unsynced(): List<AiAuditLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: AiAuditLogEntity): Long
+
+    @Update
+    suspend fun update(entity: AiAuditLogEntity)
+
+    @Query("UPDATE ai_audit_logs SET synced = 1 WHERE remoteId = :remoteId")
+    suspend fun markSynced(remoteId: String)
+}

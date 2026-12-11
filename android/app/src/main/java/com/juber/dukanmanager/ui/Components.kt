@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -178,4 +179,47 @@ fun VoiceSearchButton(onResult: (String) -> Unit) {
             modifier = Modifier.size(28.dp),
         )
     }
+}
+
+/** Inventory 2.0 summary card — poora card tappable, 56dp se bada touch target. */
+@Composable
+fun InventorySummaryCard(
+    title: String,
+    value: String,
+    subtitle: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = modifier
+            .height(104.dp)
+            .clickable { onClick() },
+        colors = CardDefaults.cardColors(containerColor = PanelSurface),
+        border = BorderStroke(1.dp, PanelBorder),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(title, color = TextMuted, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                value,
+                color = accent,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(subtitle, color = TextMuted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** Stock status hamesha rang + text dono se — sirf rang par bharosa nahi. */
+@Composable
+fun StockStatusChip(quantity: Int, lowStockAt: Int, unit: String = "pcs") {
+    val (label, color) = when {
+        quantity <= 0 -> "● Out of Stock" to com.juber.dukanmanager.ui.theme.DangerRed
+        quantity <= lowStockAt -> "● Kam Stock" to com.juber.dukanmanager.ui.theme.WarnAmber
+        else -> "● Healthy" to NeonGreen
+    }
+    TagChip("$label • $quantity $unit", color)
 }

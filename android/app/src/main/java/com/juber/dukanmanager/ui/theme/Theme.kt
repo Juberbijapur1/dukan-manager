@@ -50,28 +50,28 @@ private fun dukanTypography(accent: Color): Typography {
     val base = Typography()
     return Typography(
         displayLarge = TextStyle(
-            fontFamily = FontFamily.Default, fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold,
             fontSize = 40.sp, lineHeight = 46.sp,
         ),
         headlineMedium = base.headlineMedium.copy(
-            fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp,
+            fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp,
         ),
         headlineSmall = base.headlineSmall.copy(
-            fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 30.sp,
+            fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 30.sp,
         ),
         titleLarge = base.titleLarge.copy(
-            fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp,
+            fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp,
         ),
         titleMedium = base.titleMedium.copy(
-            fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp,
+            fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp,
         ),
         bodyLarge = base.bodyLarge.copy(
-            fontWeight = FontWeight.Medium, fontSize = 18.sp, lineHeight = 26.sp,
+            fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 18.sp, lineHeight = 26.sp,
         ),
-        bodyMedium = base.bodyMedium.copy(fontSize = 16.sp, lineHeight = 22.sp),
-        bodySmall = base.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+        bodyMedium = base.bodyMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 22.sp),
+        bodySmall = base.bodySmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 18.sp),
         labelLarge = base.labelLarge.copy(
-            fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp,
+            fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp,
         ),
     )
 }

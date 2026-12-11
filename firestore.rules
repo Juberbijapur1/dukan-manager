@@ -1,0 +1,101 @@
+rules_version = '2';
+
+// Dukan Manager Firestore security rules.
+//
+// Deploy these in the Firebase console (Firestore Database -> Rules) or with
+// the Firebase CLI for the real project. The repository cannot deploy or
+// verify them without that project's credentials.
+//
+// Data layout: shops/{uid}/{collection}/{remoteId}
+// The authenticated Firebase UID is the only shop identity. A client-supplied
+// shop id can never grant access to another shop.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedInAs(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function allowedCollection(collection) {
+      return collection in [
+        'shopProfile', 'parts', 'purchases', 'bills', 'billItems',
+        'customers', 'vehicles', 'ledger', 'stockMovements', 'aiAuditLogs'
+      ];
+    }
+
+    function validSyncDocument() {
+      let d = request.resource.data;
+      return d.keys().hasAll(['updatedAt', 'deleted'])
+        && d.updatedAt is int
+        && d.updatedAt >= 0
+        && d.deleted is bool
+        // Bound document size indirectly by rejecting unexpectedly huge text.
+        && d.size() <= 80;
+    }
+
+    function validPart() {
+      let d = request.resource.data;
+      return d.name is string
+        && d.name.size() > 0
+        && d.name.size() <= 500
+        && d.price is number && d.price >= 0
+        && d.costPrice is number && d.costPrice >= 0
+        && d.quantity is int
+        && d.gstRate in [0, 0.0, 5, 5.0, 12, 12.0, 18, 18.0, 28, 28.0];
+    }
+
+    function validStockMovement() {
+      let d = request.resource.data;
+      return d.partRemoteId is string
+        && d.partRemoteId.size() > 0
+        && d.type is string
+        && d.type in [
+          'OPENING', 'PURCHASE', 'SALE', 'CUSTOMER_RETURN',
+          'SUPPLIER_RETURN', 'DAMAGED', 'MANUAL_ADJUSTMENT',
+          'CORRECTION', 'REVERSAL'
+        ]
+        && d.delta is int
+        && d.previousQuantity is int
+        && d.newQuantity is int
+        && d.newQuantity == d.previousQuantity + d.delta
+        && d.timestamp is int && d.timestamp >= 0;
+    }
+
+    function validAiAuditLog() {
+      let d = request.resource.data;
+      return d.action is string && d.action.size() <= 120
+        && d.status in ['PREPARED', 'CONFIRMED', 'EXECUTED', 'REJECTED', 'FAILED', 'UNCONFIRMED', 'EXPIRED']
+        && d.summary is string && d.summary.size() <= 1000
+        && d.details is string && d.details.size() <= 5000
+        && d.timestamp is int && d.timestamp >= 0;
+    }
+
+    function validForCollection(collection) {
+      return validSyncDocument()
+        && (collection != 'parts' || validPart())
+        && (collection != 'stockMovements' || validStockMovement())
+        && (collection != 'aiAuditLogs' || validAiAuditLog());
+    }
+
+    match /shops/{uid} {
+      // The shop root itself is not used as a data document.
+      allow read, write: if false;
+
+      match /{collection}/{remoteId} {
+        allow read: if signedInAs(uid) && allowedCollection(collection);
+        allow create, update: if signedInAs(uid)
+          && allowedCollection(collection)
+          && remoteId.size() > 0
+          && remoteId.size() <= 128
+          && validForCollection(collection);
+        // Application deletes are soft deletes (deleted=true), preserving audit
+        // history and making offline sync recoverable.
+        allow delete: if false;
+      }
+    }
+
+    // Nothing outside the authenticated shop tree is accessible.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

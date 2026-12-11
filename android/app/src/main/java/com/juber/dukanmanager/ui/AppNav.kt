@@ -36,7 +36,6 @@ import com.juber.dukanmanager.ui.theme.NeonGreen
 import com.juber.dukanmanager.ui.theme.PanelBorder
 import com.juber.dukanmanager.ui.theme.PanelSurface
 import com.juber.dukanmanager.ui.theme.TextMuted
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -84,7 +83,7 @@ private fun MainTabs() {
         Triple("ai", "Sahayak", Icons.Filled.SmartToy),
     )
     val tabRoutes = sideTabs.map { it.first } + "billNew"
-    val showBottomBar = currentRoute in tabRoutes
+    val showBottomBar = currentRoute in tabRoutes || currentRoute == "stock/{filter}"
 
     fun goTab(route: String) {
         navController.navigate(route) {
@@ -209,8 +208,32 @@ private fun MainTabs() {
                 PartsScreen(
                     viewModel = partsViewModel,
                     onAddPart = { navController.navigate("partAdd") },
-                    onPartClick = { id -> navController.navigate("partEdit/$id") },
+                    onPartClick = { id -> navController.navigate("partDetail/$id") },
                     onOpenPurchases = { navController.navigate("purchases") },
+                )
+            }
+            composable(
+                route = "stock/{filter}",
+                arguments = listOf(navArgument("filter") { type = NavType.StringType }),
+            ) { entry ->
+                PartsScreen(
+                    viewModel = partsViewModel,
+                    onAddPart = { navController.navigate("partAdd") },
+                    onPartClick = { id -> navController.navigate("partDetail/$id") },
+                    onOpenPurchases = { navController.navigate("purchases") },
+                    initialFilter = entry.arguments?.getString("filter") ?: "ALL",
+                )
+            }
+            composable(
+                route = "partDetail/{id}",
+                arguments = listOf(navArgument("id") { type = NavType.LongType }),
+            ) { entry ->
+                PartDetailScreen(
+                    viewModel = partsViewModel,
+                    partId = entry.arguments?.getLong("id") ?: 0L,
+                    onEdit = { id -> navController.navigate("partEdit/$id") },
+                    onStockIn = { id -> navController.navigate("stockIn/$id") },
+                    onDone = { navController.popBackStack() },
                 )
             }
             composable("partAdd") {

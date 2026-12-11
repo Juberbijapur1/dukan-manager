@@ -37,5 +37,8 @@ object FirebaseConfig {
         const val CUSTOMERS = "customers"
         const val VEHICLES = "vehicles"
         const val LEDGER = "ledger"
+        // Inventory 2.0 — append-only audit collections.
+        const val STOCK_MOVEMENTS = "stockMovements"
+        const val AI_AUDIT_LOGS = "aiAuditLogs"
     }
 }

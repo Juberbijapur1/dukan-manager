@@ -52,6 +52,7 @@ fun DashboardScreen(
     val lowStock by viewModel.lowStock.collectAsState()
     val outstanding by viewModel.totalOutstanding.collectAsState()
     val partCount by viewModel.partCount.collectAsState()
+    val inventorySummary by viewModel.inventorySummary.collectAsState()
     val recentBills by viewModel.recentBills.collectAsState()
     val authState by viewModel.authState.collectAsState()
     val syncMessage by viewModel.syncMessage.collectAsState()
@@ -174,6 +175,44 @@ fun DashboardScreen(
             }
         }
 
+        // ---- Inventory 2.0 summary ----
+        item {
+            SectionTitle("Inventory")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                InventorySummaryCard(
+                    title = "Total Parts",
+                    value = inventorySummary.totalParts.toString(),
+                    subtitle = "${inventorySummary.totalUnits} units",
+                    accent = NeonGreen,
+                    modifier = Modifier.weight(1f),
+                ) { onQuickAction("stock") }
+                InventorySummaryCard(
+                    title = "Inventory Value",
+                    value = money(inventorySummary.stockValueAtCost),
+                    subtitle = "kharid keemat par",
+                    accent = InfoCyan,
+                    modifier = Modifier.weight(1f),
+                ) { onQuickAction("stock") }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                InventorySummaryCard(
+                    title = "Kam Stock",
+                    value = inventorySummary.lowStockCount.toString(),
+                    subtitle = "tap karke dekho",
+                    accent = WarnAmber,
+                    modifier = Modifier.weight(1f),
+                ) { onQuickAction("stock/LOW") }
+                InventorySummaryCard(
+                    title = "Out of Stock",
+                    value = inventorySummary.outOfStockCount.toString(),
+                    subtitle = "tap karke dekho",
+                    accent = DangerRed,
+                    modifier = Modifier.weight(1f),
+                ) { onQuickAction("stock/OUT") }
+            }
+        }
+
         // ---- Alerts strip ----
         item {
             SectionTitle("Chetaavni")
@@ -190,7 +229,7 @@ fun DashboardScreen(
                     border = BorderStroke(1.dp, WarnAmber),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onQuickAction("stock") },
+                         .clickable { onQuickAction("stock/LOW") },
                 ) {
                     Text(
                         text = "Kam Stock: ${lowStock.size} parts — tap karke dekho",

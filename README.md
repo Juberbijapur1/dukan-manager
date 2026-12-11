@@ -67,6 +67,15 @@ centre BILL FAB, Sunlight mode). Data model ka source: [`DATA_MODEL.md`](DATA_MO
   saaf kehta hai. Model/native runtime na ho tab bhi sahayak data se seedha jawab deta hai
   (UI me saaf likha aata hai ki jawab kis raaste se aaya).
 
+## Inventory 2.0
+
+Inventory dashboard (total/low/out/value + health), combined search/filter/sort,
+part detail + stock movement history, sectioned add/edit form, reason ke saath
+stock adjustment/returns/damage, duplicate part, CSV export, reorder suggestions,
+append-only stock movement audit, aur pushti-wale AI actions ke saath audit history
+— Android aur desktop dono par. Poora record: `INVENTORY_2_0.md`; data/sync niyam:
+`DATA_MODEL.md`; Firestore rules: `firestore.rules` (deploy karna zaroori hai).
+
 ## Architecture
 
 ```
@@ -94,21 +103,24 @@ Asli credentials repo me **nahi** hain (aur hone bhi nahi chahiye). Apna project
 1. [Firebase Console](https://console.firebase.google.com) → **Add project** (naam kuch bhi, jaise `dukan-manager`).
 2. Project me **Authentication** → Sign-in method → **Email/Password** enable karo.
 3. **Firestore Database** → Create database (production mode).
-4. Firestore **Rules** me ye lagao (har dukaan sirf apna data dekhe):
-   ```
-   rules_version = '2';
-   service cloud.firestore {
-     match /shops/{uid}/{document=**} {
-       allow read, write: if request.auth != null && request.auth.uid == uid;
-     }
-   }
-   ```
+4. Firestore **Rules** me repo root ki **`firestore.rules`** file ka poora content
+   lagao aur Publish karo (Console → Firestore Database → Rules; ya Firebase CLI se
+   deploy karo). Ye rules har dukaan ko sirf apne `shops/{uid}/**` data tak seemit
+   rakhte hain, collection allowlist + basic validation lagate hain, aur hard delete
+   band rakhte hain. **Rules deploy kiye bina sync surakshit nahi hai** — ye step
+   chhodna mat.
 5. **Android app jodo:** Project settings → Add app → Android, package name
    `com.juber.dukanmanager` → `google-services.json` download karke
    **`android/app/google-services.json`** me rakho (file `.gitignore` me hai).
    App agle build se apne aap Firebase mode me aa jayega (plugin tabhi lagta hai jab file maujood ho).
 6. **Desktop (Web) config:** Project settings → Add app → Web → mili config ko
-   **`desktop/config.py`** ke `FIREBASE_WEB_CONFIG` me daalo (apiKey, authDomain, projectId, appId).
+   **`desktop/config_local.py`** naam ki nayi file me rakho (ye file `.gitignore`
+   me hai, repo me kabhi nahi jayegi):
+   ```python
+   FIREBASE_WEB_CONFIG = {"apiKey": "...", "authDomain": "...",
+                          "projectId": "...", "appId": "..."}
+   ```
+   Tracked `desktop/config.py` me asli config **mat** daalo.
 7. Dono devices par **ek hi email** se pehli baar Sign-up karo, phir hamesha Login.
    Wahi email = wahi dukaan ka data, phone aur PC dono par.
 

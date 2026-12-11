@@ -189,6 +189,19 @@ def main():
     db.soft_delete(conn, "parts", part["remote_id"])
     check("soft delete ke baad list khali", len(db.list_parts(conn)), 0)
 
+    # 15. Inventory 2.0 movements: har quantity change ka ledger record
+    movements = db.movement_history(conn, part_remote_id=part["remote_id"], limit=100)
+    types = [m["movement_type"] for m in movements]
+    check("opening movement", "OPENING" in types, True)
+    check("purchase movement", "PURCHASE" in types, True)
+    check("sale movements (3 bill + edit)", types.count("SALE"), 4)
+    check("bill edit reversal movement", types.count("REVERSAL"), 1)
+    check("movement types canonical",
+          set(types) <= set(db.MOVEMENT_TYPES), True)
+    # Ledger chain: opening 0 +10 -2 -1 (edit: +1 -3) -9 = -4 (remote 99 se pehle)
+    check("ledger sum = negative stock tak",
+          sum(m["quantity_delta"] for m in movements), -4)
+
     print()
     if failures:
         print(f"RESULT: {len(failures)} FAIL — {failures}")

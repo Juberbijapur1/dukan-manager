@@ -11,10 +11,12 @@ Saara kaam db.py / gst.py se hota hai; sync sync.py se; PDF bills_pdf.py se.
 Chalao:  python dukan_manager.py
 """
 
+import csv
+import re
 import os
 import tkinter as tk
 from datetime import datetime
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import ai_assistant
 import bills_pdf
@@ -259,58 +261,407 @@ class DukanApp(tk.Tk):
                 + (f" • {p['rack_location']}" if p["rack_location"] else ""),
             )
 
-    # ---------------- Parts / Stock ----------------
+    # ---------------- Parts / Inventory 2.0 ----------------
 
     def _build_parts(self, f):
-        top = tk.Frame(f, bg=NAVY)
-        top.pack(fill="x", padx=10, pady=8)
-        tk.Label(top, text="Khojo:", bg=NAVY, fg=IVORY).pack(side="left")
+        self.part_sort_key = "name"
+        self.part_sort_reverse = False
+        self.part_recent_searches = []
+
+        header = tk.Frame(f, bg=NAVY)
+        header.pack(fill="x", padx=12, pady=(10, 4))
+        tk.Label(header, text="Inventory", bg=NAVY, fg=IVORY,
+                 font=("Segoe UI", 17, "bold")).pack(side="left")
+        self.inventory_updated_label = tk.Label(header, text="", bg=NAVY, fg=MIST)
+        self.inventory_updated_label.pack(side="left", padx=12)
+        tk.Button(header, text="＋ Naya Part", bg=GREEN, fg=INK,
+                  font=("Segoe UI", 10, "bold"), relief="flat",
+                  command=self._clear_part_form).pack(side="right", padx=3)
+        tk.Button(header, text="Stock-in", command=lambda: self.show_frame("stockin")).pack(side="right", padx=3)
+        tk.Button(header, text="Export CSV", command=self.do_export_inventory).pack(side="right", padx=3)
+
+        cards = tk.Frame(f, bg=NAVY)
+        cards.pack(fill="x", padx=8, pady=4)
+        self.inventory_card_vars = {}
+        for i, (key, label, status) in enumerate([
+            ("total", "Total Parts", "Sab"),
+            ("low", "Low Stock", "Kam Stock"),
+            ("out", "Out of Stock", "Out of Stock"),
+            ("value", "Inventory Value", "Sab"),
+        ]):
+            box = tk.Frame(cards, bg=PANEL, padx=12, pady=8,
+                           highlightbackground="#2A3F66", highlightthickness=1)
+            box.grid(row=0, column=i, padx=5, pady=3, sticky="nsew")
+            tk.Label(box, text=label, bg=PANEL, fg=MIST,
+                     font=("Segoe UI", 9, "bold")).pack(anchor="w")
+            var = tk.StringVar(value="—")
+            self.inventory_card_vars[key] = var
+            tk.Label(box, textvariable=var, bg=PANEL, fg=IVORY,
+                     font=("Segoe UI", 16, "bold")).pack(anchor="w")
+            box.bind("<Button-1>", lambda _e, s=status: self._set_inventory_status(s))
+            for child in box.winfo_children():
+                child.bind("<Button-1>", lambda _e, s=status: self._set_inventory_status(s))
+            cards.grid_columnconfigure(i, weight=1)
+
+        self.inventory_health_label = tk.Label(
+            f, text="", bg=NAVY, fg=CYAN, font=("Segoe UI", 10), anchor="w")
+        self.inventory_health_label.pack(fill="x", padx=14, pady=(2, 6))
+
+        filters = tk.Frame(f, bg=NAVY)
+        filters.pack(fill="x", padx=10, pady=4)
+        tk.Label(filters, text="Khojo:", bg=NAVY, fg=IVORY,
+                 font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="e")
         self.part_search = tk.StringVar()
         self.part_search.trace_add("write", lambda *_: self.refresh_parts())
-        self.part_search_entry = tk.Entry(top, textvariable=self.part_search, width=36)
-        self.part_search_entry.pack(side="left", padx=4)
-        tk.Button(top, text="Kharid / Stock-in →", command=lambda: self.show_frame("stockin")).pack(side="left", padx=6)
+        self.part_search_entry = ttk.Combobox(
+            filters, textvariable=self.part_search, width=34, values=[])
+        self.part_search_entry.grid(row=0, column=1, padx=4, sticky="ew")
+        self.part_search_entry.bind("<Return>", lambda _e: self._remember_part_search())
+        self.part_search_entry.bind("<<ComboboxSelected>>", lambda _e: self.refresh_parts())
 
-        cols = ("name", "number", "brand", "vehicle", "hsn", "gst", "price", "qty", "rack")
-        self.parts_tree = ttk.Treeview(f, columns=cols, show="headings", height=13)
+        self.inventory_status = tk.StringVar(value="Sab")
+        self.inventory_brand = tk.StringVar(value="Sab Brand")
+        self.inventory_category = tk.StringVar(value="Sab Category")
+        self.inventory_vehicle = tk.StringVar(value="Sab Gaadi")
+        self.inventory_rack = tk.StringVar(value="Sab Rack")
+        self.inventory_recent = tk.BooleanVar(value=False)
+        self.inventory_sort = tk.StringVar(value="Naam")
+        filter_specs = [
+            ("Status", self.inventory_status,
+             ["Sab", "In Stock", "Kam Stock", "Out of Stock"]),
+            ("Brand", self.inventory_brand, ["Sab Brand"]),
+            ("Category", self.inventory_category, ["Sab Category"]),
+            ("Gaadi", self.inventory_vehicle, ["Sab Gaadi"]),
+            ("Rack", self.inventory_rack, ["Sab Rack"]),
+            ("Sort", self.inventory_sort,
+             ["Naam", "Part No.", "Quantity", "Kharid Keemat", "Bechne Ki Keemat",
+              "Munafa %", "Haal Me Update"]),
+        ]
+        self.inventory_filter_boxes = {}
+        for i, (label, var, values) in enumerate(filter_specs):
+            row = 0 if i < 3 else 1
+            col = 2 + (i % 3) * 2
+            tk.Label(filters, text=label + ":", bg=NAVY, fg=MIST).grid(
+                row=row, column=col, sticky="e", padx=(8, 2), pady=2)
+            box = ttk.Combobox(filters, textvariable=var, values=values,
+                               state="readonly", width=15)
+            box.grid(row=row, column=col + 1, sticky="ew", pady=2)
+            box.bind("<<ComboboxSelected>>", lambda _e: self.refresh_parts())
+            self.inventory_filter_boxes[label] = box
+        tk.Checkbutton(
+            filters, text="Haal me jode gaye", variable=self.inventory_recent,
+            bg=NAVY, fg=IVORY, selectcolor=RAISED, activebackground=NAVY,
+            activeforeground=IVORY, command=self.refresh_parts,
+        ).grid(row=1, column=0, columnspan=2, sticky="w")
+        tk.Button(filters, text="Filters Saaf Karo",
+                  command=self._clear_inventory_filters).grid(row=0, column=8, padx=6)
+        filters.grid_columnconfigure(1, weight=1)
+
+        table_wrap = tk.Frame(f, bg=NAVY)
+        table_wrap.pack(fill="both", expand=True, padx=10, pady=(4, 6))
+        cols = ("name", "brand", "number", "vehicle", "rack", "purchase",
+                "selling", "stock", "status")
+        self.parts_tree = ttk.Treeview(
+            table_wrap, columns=cols, show="headings", height=10)
         for col, label, width in [
-            ("name", "Part", 200), ("number", "Part No.", 90), ("brand", "Brand", 100),
-            ("vehicle", "Gaadi", 130), ("hsn", "HSN", 60), ("gst", "GST%", 50),
-            ("price", "Keemat", 90), ("qty", "Stock", 60), ("rack", "Rack", 70),
+            ("name", "Part", 210), ("brand", "Brand", 105),
+            ("number", "Part No.", 105), ("vehicle", "Gaadi", 155),
+            ("rack", "Rack", 70), ("purchase", "Kharid", 90),
+            ("selling", "Bechna", 90), ("stock", "Stock", 75),
+            ("status", "Status", 120),
         ]:
-            self.parts_tree.heading(col, text=label)
-            self.parts_tree.column(col, width=width)
-        self.parts_tree.pack(fill="both", expand=True, padx=10)
+            self.parts_tree.heading(
+                col, text=label,
+                command=lambda c=col: self._sort_inventory_by_column(c))
+            self.parts_tree.column(col, width=width, minwidth=55, stretch=True)
+        yscroll = ttk.Scrollbar(table_wrap, orient="vertical",
+                                command=self.parts_tree.yview)
+        xscroll = ttk.Scrollbar(table_wrap, orient="horizontal",
+                                command=self.parts_tree.xview)
+        self.parts_tree.configure(yscrollcommand=yscroll.set,
+                                  xscrollcommand=xscroll.set)
+        self.parts_tree.grid(row=0, column=0, sticky="nsew")
+        yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll.grid(row=1, column=0, sticky="ew")
+        table_wrap.grid_rowconfigure(0, weight=1)
+        table_wrap.grid_columnconfigure(0, weight=1)
+        self.parts_tree.tag_configure("healthy", foreground=IVORY)
+        self.parts_tree.tag_configure("low", foreground=AMBER)
+        self.parts_tree.tag_configure("out", foreground=RED)
         self.parts_tree.bind("<<TreeviewSelect>>", self._part_selected)
+        self.parts_tree.bind("<Double-1>", lambda _e: self._show_part_detail_dialog())
 
-        form = tk.Frame(f, bg=NAVY)
-        form.pack(fill="x", padx=10, pady=6)
+        bottom = tk.Frame(f, bg=NAVY)
+        bottom.pack(fill="x", padx=10, pady=(0, 8))
+        form_box = tk.LabelFrame(bottom, text="Part jodo / badlo", bg=NAVY, fg=IVORY)
+        form_box.pack(side="left", fill="both", expand=True, padx=(0, 6))
+        form = tk.Frame(form_box, bg=NAVY)
+        form.pack(fill="x", padx=6, pady=5)
         self.part_vars = {}
         fields = [
-            ("name", "Naam", 20), ("part_number", "Part No.", 11), ("brand", "Brand", 11),
-            ("vehicle_company", "Company", 11), ("vehicle_model", "Model", 11),
-            ("rack_location", "Rack", 7), ("hsn_code", "HSN", 8), ("gst_rate", "GST%", 6),
-            ("price", "Becho ₹", 9), ("cost_price", "Kharid ₹", 9),
-            ("quantity", "Qty", 6), ("low_stock_at", "Low@", 5),
+            ("name", "Naam *", 20), ("part_number", "Part No.", 13),
+            ("brand", "Brand", 13), ("category", "Category", 13),
+            ("barcode", "Barcode", 14), ("vehicle_company", "Company", 13),
+            ("vehicle_model", "Model", 13), ("vehicle_variant", "Variant", 11),
+            ("vehicle_year_range", "Saal", 11), ("rack_location", "Rack", 8),
+            ("hsn_code", "HSN", 9), ("gst_rate", "GST%", 7),
+            ("cost_price", "Kharid ₹", 10), ("price", "Becho ₹", 10),
+            ("quantity", "Qty", 7), ("unit", "Unit", 8),
+            ("low_stock_at", "Low@", 7),
+            ("desired_stock_level", "Chahiye Stock", 9),
+            ("supplier", "Supplier", 16), ("description", "Vivaran", 22),
+            ("notes", "Notes", 22),
         ]
         for i, (key, label, width) in enumerate(fields):
-            tk.Label(form, text=label, bg=NAVY, fg=MIST).grid(row=0, column=i * 2, sticky="e")
+            row, col = divmod(i, 4)
+            tk.Label(form, text=label, bg=NAVY, fg=MIST).grid(
+                row=row, column=col * 2, sticky="e", padx=(5, 2), pady=2)
             var = tk.StringVar()
-            tk.Entry(form, textvariable=var, width=width).grid(row=0, column=i * 2 + 1, padx=2)
+            entry = tk.Entry(form, textvariable=var, width=width)
+            entry.grid(row=row, column=col * 2 + 1, sticky="ew", pady=2)
             self.part_vars[key] = var
+            if key in ("price", "cost_price"):
+                var.trace_add("write", lambda *_: self._update_part_margin_label())
+        self.part_margin_label = tk.Label(
+            form_box, text="Munafa: —", bg=NAVY, fg=GREEN,
+            font=("Segoe UI", 10, "bold"))
+        self.part_margin_label.pack(anchor="w", padx=10, pady=(0, 4))
+
+        detail_box = tk.LabelFrame(bottom, text="Part detail / history", bg=NAVY, fg=IVORY)
+        detail_box.pack(side="right", fill="both", expand=True, padx=(6, 0))
+        self.part_detail_text = tk.Text(
+            detail_box, height=10, width=46, bg=RAISED, fg=IVORY,
+            wrap="word", font=("Segoe UI", 9))
+        self.part_detail_text.pack(fill="both", expand=True, padx=6, pady=6)
+        self.part_detail_text.insert("end", "Part chuno — detail aur stock history yahan dikhegi.")
+        self.part_detail_text.configure(state="disabled")
+
         btns = tk.Frame(f, bg=NAVY)
-        btns.pack(fill="x", padx=10, pady=4)
-        tk.Button(btns, text="Save part", command=self.do_save_part).pack(side="left", padx=2)
+        btns.pack(fill="x", padx=10, pady=(0, 8))
+        tk.Button(btns, text="Save Part", bg=GREEN, fg=INK,
+                  font=("Segoe UI", 10, "bold"), relief="flat",
+                  command=self.do_save_part).pack(side="left", padx=2)
         tk.Button(btns, text="Naya (form saaf)", command=self._clear_part_form).pack(side="left", padx=2)
-        tk.Button(btns, text="Stock +1", command=lambda: self.do_adjust_stock(1)).pack(side="left", padx=2)
-        tk.Button(btns, text="Stock −1", command=lambda: self.do_adjust_stock(-1)).pack(side="left", padx=2)
-        tk.Button(btns, text="Part hatao", command=self.do_delete_part).pack(side="left", padx=2)
+        tk.Button(btns, text="Duplicate", command=self.do_duplicate_part).pack(side="left", padx=2)
+        tk.Button(btns, text="Stock Adjust", command=self.do_adjust_stock_dialog).pack(side="left", padx=2)
+        tk.Button(btns, text="Customer Return", command=lambda: self.do_adjust_stock_dialog("CUSTOMER_RETURN")).pack(side="left", padx=2)
+        tk.Button(btns, text="Damage", command=lambda: self.do_adjust_stock_dialog("DAMAGED")).pack(side="left", padx=2)
+        tk.Button(btns, text="Detail Bada Karo", command=self._show_part_detail_dialog).pack(side="left", padx=2)
+        tk.Button(btns, text="Part Hatao", command=self.do_delete_part).pack(side="left", padx=2)
         self.part_selected_rid = None
+        self._filtered_parts = []
+
+    def _set_inventory_status(self, status):
+        self.inventory_status.set(status)
+        self.refresh_parts()
+
+    def _clear_inventory_filters(self):
+        self.part_search.set("")
+        self.inventory_status.set("Sab")
+        self.inventory_brand.set("Sab Brand")
+        self.inventory_category.set("Sab Category")
+        self.inventory_vehicle.set("Sab Gaadi")
+        self.inventory_rack.set("Sab Rack")
+        self.inventory_recent.set(False)
+        self.inventory_sort.set("Naam")
+        self.refresh_parts()
+
+    def _remember_part_search(self):
+        query = self.part_search.get().strip()
+        if query and query not in self.part_recent_searches:
+            self.part_recent_searches.insert(0, query)
+            self.part_recent_searches = self.part_recent_searches[:10]
+            self.part_search_entry.configure(values=self.part_recent_searches)
+
+    def _sort_inventory_by_column(self, column):
+        mapping = {
+            "name": "Naam", "number": "Part No.", "stock": "Quantity",
+            "purchase": "Kharid Keemat", "selling": "Bechne Ki Keemat",
+        }
+        label = mapping.get(column)
+        if label:
+            if self.inventory_sort.get() == label:
+                self.part_sort_reverse = not self.part_sort_reverse
+            else:
+                self.inventory_sort.set(label)
+                self.part_sort_reverse = False
+            self.refresh_parts()
+
+    @staticmethod
+    def _part_value(part, key, default=""):
+        try:
+            value = part[key]
+        except Exception:
+            value = part.get(key, default) if isinstance(part, dict) else default
+        return default if value is None else value
+
+    def _filtered_inventory_parts(self, parts):
+        query = self.part_search.get().strip().lower()
+        status = self.inventory_status.get()
+        brand = self.inventory_brand.get()
+        category = self.inventory_category.get()
+        vehicle = self.inventory_vehicle.get()
+        rack = self.inventory_rack.get()
+        recent_cutoff = db.now_ms() - 30 * 86_400_000
+        result = []
+        for p in parts:
+            qty = int(self._part_value(p, "quantity", 0) or 0)
+            low_at = int(self._part_value(p, "low_stock_at", 2) or 0)
+            vehicle_label = " ".join(str(x) for x in [
+                self._part_value(p, "vehicle_company"),
+                self._part_value(p, "vehicle_model"),
+                self._part_value(p, "vehicle_variant"),
+                self._part_value(p, "vehicle_year_range"),
+            ] if x)
+            haystack = " ".join(str(self._part_value(p, key)) for key in [
+                "name", "part_number", "brand", "category", "barcode",
+                "vehicle_company", "vehicle_model", "vehicle_variant",
+                "vehicle_year_range", "rack_location", "supplier",
+            ]).lower()
+            if query and query not in haystack:
+                continue
+            if status == "In Stock" and qty <= 0:
+                continue
+            if status == "Kam Stock" and not (0 < qty <= low_at):
+                continue
+            if status == "Out of Stock" and qty > 0:
+                continue
+            if brand != "Sab Brand" and self._part_value(p, "brand") != brand:
+                continue
+            if category != "Sab Category" and self._part_value(p, "category") != category:
+                continue
+            if vehicle != "Sab Gaadi" and vehicle not in vehicle_label:
+                continue
+            if rack != "Sab Rack" and self._part_value(p, "rack_location") != rack:
+                continue
+            created = int(self._part_value(p, "created_at", 0) or 0)
+            updated = int(self._part_value(p, "updated_at", 0) or 0)
+            if self.inventory_recent.get() and max(created, updated) < recent_cutoff:
+                continue
+            result.append(p)
+
+        sort_label = self.inventory_sort.get()
+        def margin(p):
+            cost = float(self._part_value(p, "cost_price", 0) or 0)
+            price = float(self._part_value(p, "price", 0) or 0)
+            return ((price - cost) / cost * 100) if cost else 0
+        keys = {
+            "Naam": lambda p: str(self._part_value(p, "name")).lower(),
+            "Part No.": lambda p: str(self._part_value(p, "part_number")).lower(),
+            "Quantity": lambda p: int(self._part_value(p, "quantity", 0) or 0),
+            "Kharid Keemat": lambda p: float(self._part_value(p, "cost_price", 0) or 0),
+            "Bechne Ki Keemat": lambda p: float(self._part_value(p, "price", 0) or 0),
+            "Munafa %": margin,
+            "Haal Me Update": lambda p: int(self._part_value(p, "updated_at", 0) or 0),
+        }
+        reverse = self.part_sort_reverse or sort_label == "Haal Me Update"
+        return sorted(result, key=keys.get(sort_label, keys["Naam"]), reverse=reverse)
+
+    def _update_part_margin_label(self):
+        if not hasattr(self, "part_margin_label"):
+            return
+        cost = parse_float(self.part_vars["cost_price"].get())
+        price = parse_float(self.part_vars["price"].get())
+        profit = price - cost
+        margin = (profit / cost * 100) if cost else 0
+        self.part_margin_label.configure(
+            text=f"Munafa: {money(profit)} ({margin:.1f}%)",
+            fg=GREEN if profit >= 0 else RED)
 
     def _clear_part_form(self):
         self.part_selected_rid = None
         for var in self.part_vars.values():
             var.set("")
+        self.part_vars["gst_rate"].set("18")
+        self.part_vars["quantity"].set("0")
+        self.part_vars["unit"].set("pcs")
+        self.part_vars["low_stock_at"].set("2")
+        self.part_vars["desired_stock_level"].set("10")
+        self._update_part_margin_label()
+        self._set_part_detail_text("Naya part bharo. Quantity opening balance ke roop me history me jayegi.")
+
+    def _set_part_detail_text(self, text):
+        if not hasattr(self, "part_detail_text"):
+            return
+        self.part_detail_text.configure(state="normal")
+        self.part_detail_text.delete("1.0", "end")
+        self.part_detail_text.insert("end", text)
+        self.part_detail_text.configure(state="disabled")
+
+    def _part_detail_lines(self, part):
+        qty = int(self._part_value(part, "quantity", 0) or 0)
+        cost = float(self._part_value(part, "cost_price", 0) or 0)
+        price = float(self._part_value(part, "price", 0) or 0)
+        desired = int(self._part_value(part, "desired_stock_level", 0) or 0)
+        low_at = int(self._part_value(part, "low_stock_at", 2) or 0)
+        target = max(desired, low_at)
+        reorder = max(0, target - qty)
+        margin = ((price - cost) / cost * 100) if cost else 0
+        vehicle = " ".join(str(x) for x in [
+            self._part_value(part, "vehicle_company"),
+            self._part_value(part, "vehicle_model"),
+            self._part_value(part, "vehicle_variant"),
+            self._part_value(part, "vehicle_year_range"),
+        ] if x)
+        lines = [
+            f"{self._part_value(part, 'name')}  •  {self._part_value(part, 'part_number')}",
+            f"Brand: {self._part_value(part, 'brand')}  Category: {self._part_value(part, 'category')}",
+            f"Gaadi: {vehicle or '—'}  Rack: {self._part_value(part, 'rack_location') or '—'}",
+            f"Barcode: {self._part_value(part, 'barcode') or '—'}  Supplier: {self._part_value(part, 'supplier') or '—'}",
+            f"Stock: {qty} {self._part_value(part, 'unit', 'pcs')}  Low@: {low_at}  Chahiye: {target}",
+            f"Kharid: {money(cost)}  Bechna: {money(price)}  Munafa: {money(price-cost)} ({margin:.1f}%)",
+            f"Suggested reorder: {reorder} (sirf sujhaav hai, order nahi)",
+        ]
+        if qty < 0:
+            lines.append("⚠ Stock negative hai — sale roki nahi gayi, history check karo.")
+        description = self._part_value(part, "description")
+        notes = self._part_value(part, "notes")
+        if description:
+            lines.append(f"Vivaran: {description}")
+        if notes:
+            lines.append(f"Notes: {notes}")
+        rid = self._part_value(part, "remote_id")
+        try:
+            movements = db.movement_history(self.conn, part_remote_id=rid, limit=20)
+        except Exception:
+            movements = []
+        lines.append("\nStock history:")
+        if movements:
+            for m in movements:
+                when = int(self._part_value(m, "created_at", 0) or 0)
+                date = datetime.fromtimestamp(when / 1000).strftime("%d %b %I:%M %p") if when else "—"
+                lines.append(
+                    f"• {date} {self._part_value(m, 'movement_type')} "
+                    f"{int(self._part_value(m, 'quantity_delta', 0) or 0):+d} "
+                    f"({self._part_value(m, 'previous_quantity')} → "
+                    f"{self._part_value(m, 'new_quantity')}) "
+                    f"{self._part_value(m, 'reason')}")
+        else:
+            lines.append("• Abhi koi movement history nahi hai.")
+        sales = [m for m in movements
+                 if self._part_value(m, "movement_type") == "SALE"][:8]
+        if sales:
+            lines.append("\nHaal ki bikri:")
+            for m in sales:
+                when = int(self._part_value(m, "created_at", 0) or 0)
+                date = datetime.fromtimestamp(when / 1000).strftime("%d %b %I:%M %p") if when else "—"
+                lines.append(
+                    f"• {date} — {abs(int(self._part_value(m, 'quantity_delta', 0) or 0))} bika")
+        try:
+            purchases = [r for r in db.recent_purchases(self.conn, limit=100)
+                         if self._part_value(r, "part_remote_id") == rid][:8]
+        except Exception:
+            purchases = []
+        if purchases:
+            lines.append("\nHaal ki kharid:")
+            for r in purchases:
+                when = int(self._part_value(r, "created_at", 0) or 0)
+                date = datetime.fromtimestamp(when / 1000).strftime("%d %b %I:%M %p") if when else "—"
+                lines.append(
+                    f"• {date} — {self._part_value(r, 'supplier_name')} • "
+                    f"{self._part_value(r, 'quantity')} × "
+                    f"{money(float(self._part_value(r, 'purchase_price', 0) or 0))}")
+        return "\n".join(lines)
 
     def _part_selected(self, _event=None):
         sel = self.parts_tree.selection()
@@ -320,75 +671,312 @@ class DukanApp(tk.Tk):
         if not part:
             return
         self.part_selected_rid = sel[0]
-        mapping = {
-            "name": part["name"], "part_number": part["part_number"], "brand": part["brand"],
-            "vehicle_company": part["vehicle_company"], "vehicle_model": part["vehicle_model"],
-            "rack_location": part["rack_location"], "hsn_code": part["hsn_code"],
-            "gst_rate": str(part["gst_rate"]), "price": str(part["price"]),
-            "cost_price": str(part["cost_price"]), "quantity": str(part["quantity"]),
-            "low_stock_at": str(part["low_stock_at"]),
-        }
-        for key, value in mapping.items():
-            self.part_vars[key].set(value)
+        for key, var in self.part_vars.items():
+            value = self._part_value(part, key, "")
+            var.set("" if value is None else str(value))
+        if not self.part_vars["unit"].get():
+            self.part_vars["unit"].set("pcs")
+        self._update_part_margin_label()
+        self._set_part_detail_text(self._part_detail_lines(part))
+
+    def _show_part_detail_dialog(self):
+        if not self.part_selected_rid:
+            messagebox.showwarning("Part chuno", "Pehle list se part chuno.")
+            return
+        part = db.get_part(self.conn, self.part_selected_rid)
+        if not part:
+            return
+        win = tk.Toplevel(self)
+        win.title(str(self._part_value(part, "name")))
+        win.configure(bg=NAVY)
+        win.geometry("720x560")
+        text = tk.Text(win, bg=RAISED, fg=IVORY, wrap="word",
+                       font=("Segoe UI", 11))
+        text.pack(fill="both", expand=True, padx=12, pady=12)
+        text.insert("end", self._part_detail_lines(part))
+        text.configure(state="disabled")
+        tk.Button(win, text="Band Karo", command=win.destroy).pack(pady=(0, 12))
 
     def do_save_part(self):
         v = self.part_vars
         if not v["name"].get().strip():
             messagebox.showwarning("Naam chahiye", "Part ka naam lazmi hai.")
             return
+        try:
+            quantity = int(v["quantity"].get().strip() or "0")
+            low_stock = int(v["low_stock_at"].get().strip() or "2")
+            desired = int(v["desired_stock_level"].get().strip() or "0")
+        except ValueError:
+            messagebox.showerror("Galat quantity", "Quantity poora number hona chahiye.")
+            return
         part = {
             "remote_id": self.part_selected_rid,
             "name": v["name"].get().strip(),
             "part_number": v["part_number"].get().strip(),
             "brand": v["brand"].get().strip(),
+            "category": v["category"].get().strip(),
+            "barcode": v["barcode"].get().strip(),
             "vehicle_company": v["vehicle_company"].get().strip(),
             "vehicle_model": v["vehicle_model"].get().strip(),
+            "vehicle_variant": v["vehicle_variant"].get().strip(),
+            "vehicle_year_range": v["vehicle_year_range"].get().strip(),
             "rack_location": v["rack_location"].get().strip(),
             "hsn_code": v["hsn_code"].get().strip(),
             "gst_rate": parse_float(v["gst_rate"].get(), 18.0),
             "price": parse_float(v["price"].get()),
             "cost_price": parse_float(v["cost_price"].get()),
-            "quantity": parse_int(v["quantity"].get()),
-            "low_stock_at": parse_int(v["low_stock_at"].get(), 2),
+            "quantity": quantity,
+            "unit": v["unit"].get().strip() or "pcs",
+            "low_stock_at": low_stock,
+            "desired_stock_level": desired,
+            "supplier": v["supplier"].get().strip(),
+            "description": v["description"].get().strip(),
+            "notes": v["notes"].get().strip(),
         }
-        saved = db.save_part(self.conn, part)
+        try:
+            saved = db.save_part(self.conn, part)
+        except Exception as exc:
+            messagebox.showerror("Part save nahi hua", str(exc))
+            return
         self.part_selected_rid = saved["remote_id"]
+        self._remember_part_search()
         self.refresh_all()
+        if self.parts_tree.exists(self.part_selected_rid):
+            self.parts_tree.selection_set(self.part_selected_rid)
+            self._part_selected()
 
-    def do_adjust_stock(self, delta):
+    def do_duplicate_part(self):
+        if not self.part_selected_rid:
+            messagebox.showwarning("Part chuno", "Duplicate ke liye pehle part chuno.")
+            return
+        part = db.get_part(self.conn, self.part_selected_rid)
+        if not part:
+            return
+        self.part_selected_rid = None
+        for key, var in self.part_vars.items():
+            var.set(str(self._part_value(part, key, "") or ""))
+        self.part_vars["name"].set(str(self._part_value(part, "name")) + " (Copy)")
+        self.part_vars["part_number"].set("")
+        self.part_vars["barcode"].set("")
+        self.part_vars["quantity"].set("0")
+        self._set_part_detail_text(
+            "Duplicate taiyaar hai. Part number/barcode khali rakha hai taaki duplicate na bane; check karke Save karo.")
+
+    def do_adjust_stock_dialog(self, preset_type="MANUAL_ADJUSTMENT"):
         if not self.part_selected_rid:
             messagebox.showwarning("Part chuno", "Pehle list se part chuno.")
             return
-        db.adjust_stock(self.conn, self.part_selected_rid, delta)
-        self.refresh_all()
+        part = db.get_part(self.conn, self.part_selected_rid)
+        if not part:
+            return
+        win = tk.Toplevel(self)
+        win.title("Stock Adjustment")
+        win.configure(bg=NAVY)
+        win.geometry("460x340")
+        win.transient(self)
+        tk.Label(win, text=f"{self._part_value(part, 'name')} — abhi stock "
+                           f"{self._part_value(part, 'quantity')}",
+                 bg=NAVY, fg=IVORY, font=("Segoe UI", 12, "bold"),
+                 wraplength=420).pack(anchor="w", padx=14, pady=(14, 8))
+        type_var = tk.StringVar(value=preset_type)
+        qty_var = tk.StringVar(value="1")
+        reason_var = tk.StringVar()
+        tk.Label(win, text="Movement type", bg=NAVY, fg=MIST).pack(anchor="w", padx=14)
+        ttk.Combobox(win, textvariable=type_var, state="readonly", width=34,
+                     values=["MANUAL_ADJUSTMENT", "CUSTOMER_RETURN",
+                             "SUPPLIER_RETURN", "DAMAGED", "CORRECTION"]).pack(
+                                 anchor="w", padx=14, pady=4)
+        tk.Label(win, text="Quantity badlaav (+ jodo, − ghatao)", bg=NAVY, fg=MIST).pack(
+            anchor="w", padx=14)
+        tk.Entry(win, textvariable=qty_var, width=18).pack(anchor="w", padx=14, pady=4)
+        tk.Label(win, text="Reason *", bg=NAVY, fg=MIST).pack(anchor="w", padx=14)
+        tk.Entry(win, textvariable=reason_var, width=42).pack(anchor="w", padx=14, pady=4)
+        tk.Label(win, text="Negative stock allowed hai, par warning aur history record hogi.",
+                 bg=NAVY, fg=AMBER, wraplength=420).pack(anchor="w", padx=14, pady=6)
+
+        def confirm():
+            try:
+                delta = int(qty_var.get().strip())
+            except ValueError:
+                messagebox.showerror("Galat quantity", "Poora number likho.", parent=win)
+                return
+            if delta == 0 or not reason_var.get().strip():
+                messagebox.showwarning("Reason chahiye",
+                                       "Quantity badlaav aur reason dono lazmi hain.",
+                                       parent=win)
+                return
+            try:
+                try:
+                    db.adjust_stock(
+                        self.conn, self.part_selected_rid, delta,
+                        movement_type=type_var.get(), reason=reason_var.get().strip(),
+                        actor="desktop")
+                except TypeError:
+                    db.adjust_stock(
+                        self.conn, self.part_selected_rid, delta,
+                        type=type_var.get(), reason=reason_var.get().strip())
+            except Exception as exc:
+                messagebox.showerror("Stock adjust nahi hua", str(exc), parent=win)
+                return
+            win.destroy()
+            self.refresh_all()
+            if self.parts_tree.exists(self.part_selected_rid):
+                self.parts_tree.selection_set(self.part_selected_rid)
+                self._part_selected()
+
+        row = tk.Frame(win, bg=NAVY)
+        row.pack(fill="x", padx=14, pady=10)
+        tk.Button(row, text="Confirm Karo", bg=GREEN, fg=INK,
+                  font=("Segoe UI", 10, "bold"), relief="flat",
+                  command=confirm).pack(side="left", padx=3)
+        tk.Button(row, text="Cancel", command=win.destroy).pack(side="left", padx=3)
+
+    def do_adjust_stock(self, delta):
+        # Purane shortcuts ke liye: bina reason ke stock nahi badalta.
+        self.do_adjust_stock_dialog()
+        messagebox.showinfo(
+            "Reason lazmi hai",
+            f"Stock {delta:+d} karne ke liye adjustment dialog me reason likho.")
 
     def do_delete_part(self):
         if not self.part_selected_rid:
+            return
+        part = db.get_part(self.conn, self.part_selected_rid)
+        name = self._part_value(part, "name") if part else "ye part"
+        if not messagebox.askyesno(
+                "Part hatao?", f"{name} ko inventory se hata dein? History surakshit rahegi."):
             return
         db.soft_delete(self.conn, "parts", self.part_selected_rid)
         self._clear_part_form()
         self.refresh_all()
 
+    def do_export_inventory(self):
+        rows = getattr(self, "_filtered_parts", []) or db.list_parts(self.conn)
+        path = filedialog.asksaveasfilename(
+            title="Inventory CSV save karo", defaultextension=".csv",
+            filetypes=[("CSV file", "*.csv")], initialfile="dukan-inventory.csv")
+        if not path:
+            return
+        fields = [
+            "name", "part_number", "brand", "category", "barcode",
+            "vehicle_company", "vehicle_model", "vehicle_variant",
+            "vehicle_year_range", "rack_location", "hsn_code", "gst_rate",
+            "cost_price", "price", "quantity", "unit", "low_stock_at",
+            "desired_stock_level", "supplier", "description", "notes",
+            "created_at", "updated_at",
+        ]
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as handle:
+                writer = csv.DictWriter(handle, fieldnames=fields)
+                writer.writeheader()
+                for part in rows:
+                    writer.writerow({key: self._part_value(part, key, "")
+                                     for key in fields})
+        except OSError as exc:
+            messagebox.showerror("Export fail", str(exc))
+            return
+        messagebox.showinfo("Export ho gaya", f"{len(rows)} parts CSV me save ho gaye:\n{path}")
+
     def refresh_parts(self):
         if not hasattr(self, "parts_tree"):
             return
-        query = self.part_search.get().lower()
+        parts = db.list_parts(self.conn)
+
+        def options(key, all_label):
+            values = sorted({str(self._part_value(p, key)).strip()
+                             for p in parts if str(self._part_value(p, key)).strip()})
+            return [all_label] + values
+        vehicles = sorted({
+            " ".join(str(x) for x in [
+                self._part_value(p, "vehicle_company"),
+                self._part_value(p, "vehicle_model")] if x).strip()
+            for p in parts
+            if self._part_value(p, "vehicle_company") or self._part_value(p, "vehicle_model")
+        })
+        self.inventory_filter_boxes["Brand"].configure(values=options("brand", "Sab Brand"))
+        self.inventory_filter_boxes["Category"].configure(values=options("category", "Sab Category"))
+        self.inventory_filter_boxes["Gaadi"].configure(values=["Sab Gaadi"] + vehicles)
+        self.inventory_filter_boxes["Rack"].configure(values=options("rack_location", "Sab Rack"))
+
+        total = len(parts)
+        units = sum(int(self._part_value(p, "quantity", 0) or 0) for p in parts)
+        low = sum(1 for p in parts
+                  if 0 < int(self._part_value(p, "quantity", 0) or 0)
+                  <= int(self._part_value(p, "low_stock_at", 2) or 0))
+        out = sum(1 for p in parts
+                  if int(self._part_value(p, "quantity", 0) or 0) <= 0)
+        healthy = max(0, total - low - out)
+        value = sum(max(0, int(self._part_value(p, "quantity", 0) or 0))
+                    * float(self._part_value(p, "cost_price", 0) or 0)
+                    for p in parts)
+        self.inventory_card_vars["total"].set(f"{total}  •  {units} units")
+        self.inventory_card_vars["low"].set(str(low))
+        self.inventory_card_vars["out"].set(str(out))
+        self.inventory_card_vars["value"].set(money(value))
+        pct = (lambda n: (n * 100 / total) if total else 0)
+        health_text = (
+            f"Inventory health: Healthy {healthy} ({pct(healthy):.0f}%)  •  "
+            f"Kam stock {low} ({pct(low):.0f}%)  •  "
+            f"Out {out} ({pct(out):.0f}%)")
+        try:
+            fast = db.fast_movers(self.conn, limit=3)
+            slow = db.slow_movers(self.conn, limit=3)
+            reorder = db.reorder_suggestions(self.conn)
+            if fast:
+                health_text += "  •  Tez: " + ", ".join(
+                    str(self._part_value(r, "name")) for r in fast)
+            if slow:
+                health_text += "  •  Dheere: " + ", ".join(
+                    str(self._part_value(r, "name")) for r in slow)
+            if reorder:
+                health_text += f"  •  Reorder sujhaav: {len(reorder)} parts"
+        except Exception:
+            pass
+        self.inventory_health_label.configure(text=health_text)
+        last_updated = max(
+            [int(self._part_value(p, "updated_at", 0) or 0) for p in parts] or [0])
+        self.inventory_updated_label.configure(text=(
+            "Aakhiri update: " + (
+                datetime.fromtimestamp(last_updated / 1000).strftime("%d %b, %I:%M %p")
+                if last_updated else "—")))
+
+        filtered = self._filtered_inventory_parts(parts)
+        self._filtered_parts = filtered
+        selected = self.part_selected_rid
         for item in self.parts_tree.get_children():
             self.parts_tree.delete(item)
-        for p in db.list_parts(self.conn):
-            haystack = " ".join([
-                p["name"], p["part_number"], p["brand"],
-                p["vehicle_company"], p["vehicle_model"],
-            ]).lower()
-            if query and query not in haystack:
-                continue
-            vehicle = " ".join(x for x in [p["vehicle_company"], p["vehicle_model"]] if x)
+        if not parts:
+            self._set_part_detail_text("Abhi inventory empty hai.\n\nPehla Part Jodo — form bhar kar Save Part dabao.")
+        elif not filtered:
+            self._set_part_detail_text("Koi matching part nahi mila.\n\nFilters Saaf Karo dabakar dobara dekho.")
+        for p in filtered:
+            qty = int(self._part_value(p, "quantity", 0) or 0)
+            low_at = int(self._part_value(p, "low_stock_at", 2) or 0)
+            if qty <= 0:
+                status, tag = "● Out of Stock", "out"
+            elif qty <= low_at:
+                status, tag = "● Kam Stock", "low"
+            else:
+                status, tag = "● Healthy", "healthy"
+            vehicle = " ".join(str(x) for x in [
+                self._part_value(p, "vehicle_company"),
+                self._part_value(p, "vehicle_model"),
+                self._part_value(p, "vehicle_variant"),
+                self._part_value(p, "vehicle_year_range"),
+            ] if x)
             self.parts_tree.insert(
-                "", "end", iid=p["remote_id"],
-                values=(p["name"], p["part_number"], p["brand"], vehicle,
-                        p["hsn_code"], p["gst_rate"], money(p["price"]),
-                        p["quantity"], p["rack_location"]),
-            )
+                "", "end", iid=self._part_value(p, "remote_id"),
+                values=(
+                    self._part_value(p, "name"), self._part_value(p, "brand"),
+                    self._part_value(p, "part_number"), vehicle,
+                    self._part_value(p, "rack_location"),
+                    money(float(self._part_value(p, "cost_price", 0) or 0)),
+                    money(float(self._part_value(p, "price", 0) or 0)),
+                    f"{qty} {self._part_value(p, 'unit', 'pcs')}", status),
+                tags=(tag,))
+        if selected and self.parts_tree.exists(selected):
+            self.parts_tree.selection_set(selected)
+
 
     # ---------------- Stock-in ----------------
 
@@ -1120,7 +1708,8 @@ class DukanApp(tk.Tk):
         chips = tk.Frame(f, bg=NAVY)
         chips.pack(fill="x", padx=14)
         for q in ["Aaj ki sale kitni hai?", "Kam stock kya hai?", "Udhaar wale log",
-                  "Is mahine GST kitna?", "Hamari dukaan ka naam kya hai?"]:
+                  "Is mahine GST kitna?", "Stock value kitni hai?",
+                  "Tez bikne wale parts"]:
             tk.Button(chips, text=q, command=lambda t=q: self.do_ask(t)).pack(side="left", padx=3, pady=2)
         row = tk.Frame(f, bg=NAVY)
         row.pack(fill="x", padx=14, pady=8)
@@ -1130,17 +1719,131 @@ class DukanApp(tk.Tk):
         entry.bind("<Return>", lambda e: self.do_ask())
         tk.Button(row, text="Bhejo", bg=GREEN, fg=INK, font=("Segoe UI", 11, "bold"),
                   command=self.do_ask).pack(side="left", padx=6)
+        tk.Button(row, text="AI action history", command=self.show_ai_history).pack(
+            side="left", padx=6)
+        tk.Label(f, text='Stock badlav ke liye likho: "stock badhao <part> <quantity>" — '
+                         'pushti ke bina kuch nahi badlega.',
+                 bg=NAVY, fg=MIST).pack(anchor="w", padx=14, pady=(0, 8))
+
+    def _ai_log_line(self, text):
+        self.ai_log.configure(state="normal")
+        self.ai_log.insert("end", text)
+        self.ai_log.see("end")
+        self.ai_log.configure(state="disabled")
+
+    def _ai_action_command(self, q):
+        """Saaf stock-badlav command pehchano. (tool, args) ya clarification
+        string ya None. Yahan kuch execute nahi hota — sirf taiyaari hoti hai."""
+        low = q.lower()
+        if "customer return" in low or "graahak return" in low or "grahak return" in low:
+            tool = "record_customer_return"
+        elif "supplier return" in low or "supplier ko wapas" in low:
+            tool = "record_supplier_return"
+        elif "damaged" in low or "kharab stock" in low or "toota stock" in low:
+            tool = "record_damaged"
+        elif ("stock badhao" in low or "stock add" in low or
+              "quantity badhao" in low or "add stock" in low):
+            tool = "adjust_stock_up"
+        elif ("stock ghatao" in low or "stock kam karo" in low or
+              "quantity ghatao" in low or "reduce stock" in low):
+            tool = "adjust_stock_down"
+        else:
+            return None
+        mentioned = []
+        for part in db.list_parts(self.conn):
+            name = (part.get("name") or "").strip()
+            number = (part.get("part_number") or "").strip()
+            barcode = (part.get("barcode") or "").strip()
+            if ((name and name.lower() in low) or
+                    (number and number.lower() in low) or
+                    (barcode and barcode.lower() in low)):
+                mentioned.append(part)
+        if not mentioned:
+            return ('Kaunsa part? Naam ya part number saaf likho, jaise: '
+                    '"stock badhao Brake Pad 5". Abhi kuch badla nahi hai.')
+        if len(mentioned) > 1:
+            return ("Ek se zyada part mile: " +
+                    "; ".join(p["name"] for p in mentioned) +
+                    ". Ek part saaf likho. Abhi kuch badla nahi hai.")
+        part = mentioned[0]
+        numbers = [int(n) for n in re.findall(r"(?<!\d)(\d+)(?!\d)", q)
+                   if int(n) > 0]
+        if not numbers:
+            return (f"{part['name']} ki kitni quantity? Number bhi likho. "
+                    "Abhi kuch badla nahi hai.")
+        qty = numbers[-1]
+        reason = f"AI sahayak command: {q[:160]}"
+        if tool == "adjust_stock_up":
+            return ("adjust_stock", {"part_id": part["remote_id"], "delta": qty,
+                                     "reason": reason})
+        if tool == "adjust_stock_down":
+            return ("adjust_stock", {"part_id": part["remote_id"], "delta": -qty,
+                                     "reason": reason})
+        return (tool, {"part_id": part["remote_id"], "quantity": qty,
+                       "reason": reason})
 
     def do_ask(self, preset=None):
         q = (preset or self.ai_input.get()).strip()
         if not q:
             return
         self.ai_input.set("")
+        command = self._ai_action_command(q)
+        if isinstance(command, str):
+            self._ai_log_line(f"Tum: {q}\nSahayak: {command}\n\n")
+            return
+        if command is not None:
+            tool, args = command
+            prepared = self.assistant.prepare_action(tool, args)
+            if not prepared.get("ok"):
+                self._ai_log_line(
+                    f"Tum: {q}\nSahayak: Action taiyaar nahi hua: "
+                    f"{prepared.get('error', 'jaankari saaf nahi hai')}. "
+                    "Kuch badla nahi hai.\n\n")
+                return
+            summary = prepared.get("summary", "")
+            self._ai_log_line(
+                f"Tum: {q}\nSahayak: Taiyaar hai, par abhi kuch badla nahi hai: "
+                f"{summary}\n")
+            confirmed = messagebox.askokcancel(
+                "Pushti chahiye",
+                f"{summary}\n\nPushti karne par hi ye badlav hoga. "
+                "Cancel = kuch nahi badlega.")
+            if confirmed:
+                result = self.assistant.confirm_action(
+                    prepared["prepared_action_id"], confirmed=True)
+                if result.get("ok") and result.get("executed"):
+                    self._ai_log_line(f"Sahayak: Ho gaya: {summary}\n\n")
+                    self.refresh_parts()
+                    self.refresh_dashboard()
+                else:
+                    self._ai_log_line(
+                        "Sahayak: Nahi hua: " +
+                        str(result.get("error", "kuch gadbad ho gayi")) + "\n\n")
+            else:
+                self.assistant.reject_action(prepared["prepared_action_id"])
+                self._ai_log_line("Sahayak: Radd kar diya — kuch badla nahi hai.\n\n")
+            return
         text, _from_model = self.assistant.ask(q)
-        self.ai_log.configure(state="normal")
-        self.ai_log.insert("end", f"Tum: {q}\nSahayak: {text}\n\n")
-        self.ai_log.see("end")
-        self.ai_log.configure(state="disabled")
+        self._ai_log_line(f"Tum: {q}\nSahayak: {text}\n\n")
+
+    def show_ai_history(self):
+        try:
+            logs = db.list_ai_audit_logs(self.conn, limit=30)
+        except Exception as exc:
+            messagebox.showerror("AI history", str(exc))
+            return
+        if not logs:
+            self._ai_log_line("Sahayak: Abhi koi AI action history nahi hai.\n\n")
+            return
+        lines = ["Sahayak: AI action history (haal ke 30):"]
+        for log in logs:
+            when = int(log.get("created_at") or 0)
+            date = (datetime.fromtimestamp(when / 1000).strftime("%d %b %I:%M %p")
+                    if when else "—")
+            lines.append(
+                f"• {date} {log.get('action')} {log.get('status')} — "
+                f"{log.get('summary')}")
+        self._ai_log_line("\n".join(lines) + "\n\n")
 
     # ---------------- Settings: profile + login/sync ----------------
 
