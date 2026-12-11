@@ -4,7 +4,7 @@ import android.content.Context
 import java.io.File
 
 /**
- * Bundled AI model ki khoj — model app ke saath **assets/ai/** me aata hai
+ * Bundled AI model ki khoj — model app ke saath assets/ai folder me aata hai
  * (pre-installed, koi download flow nahi). Pehli baar zaroorat padne par
  * assets se filesDir me copy hota hai kyunki llama.cpp ko asli file path chahiye.
  *
