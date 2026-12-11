@@ -1,0 +1,13 @@
+YE SIRF PLACEHOLDER HAI — ASLI MODEL NAHI.
+
+Asli file jo yahan honi chahiye: qwen2.5-0.5b-instruct-q4_k_m.gguf
+(Qwen2.5-0.5B-Instruct ka Q4_K_M GGUF, lagbhag 400 MB)
+
+Jab asli .gguf file is folder me isi naam se padegi, to:
+1. Is placeholder file ko hata do.
+2. App pehli baar me model ko bundled manega (ModelBundle GGUF magic check karta hai)
+   aur llama.cpp native lib judne ke baad AI model se jawab dene lagega.
+
+Pure steps repo root ki README.md ke "AI model bundling" hisse me hain.
+Jab tak asli model nahi hai, AI screen data se seedha jawab deti hai —
+app ke baaki saare features poori tarah chalte hain.

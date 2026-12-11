@@ -1,0 +1,4 @@
+# DukanManager Desktop — koi bahari dependency NAHI hai.
+# Python 3.10+ ki standard library hi kaafi hai: tkinter (GUI), sqlite3 (database),
+# urllib (Firebase REST sync). Is file ko khali isiliye rakha hai taaki
+# "pip install -r requirements.txt" chalane wale ko kuch to mile.

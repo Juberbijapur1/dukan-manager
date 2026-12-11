@@ -1,0 +1,23 @@
+# .gitignore — DukanManager
+# Firebase ki asli config kabhi repo me nahi jayegi (har dukaan ki apni hogi).
+google-services.json
+**/google-services.json
+desktop/firebase_config.json
+
+# Android / Gradle
+.gradle/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+captures/
+
+# Python
+__pycache__/
+*.pyc
+*.db
+dukanmanager.db
+
+# OS
+.DS_Store

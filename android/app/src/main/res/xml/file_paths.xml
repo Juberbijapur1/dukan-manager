@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bill PDF share karne ke raaste — BillPdfGenerator inhi folders me PDF rakhta hai. -->
+<paths>
+    <external-files-path name="bills_external" path="Bills/" />
+    <files-path name="bills_internal" path="Bills/" />
+    <cache-path name="shared_cache" path="." />
+</paths>
